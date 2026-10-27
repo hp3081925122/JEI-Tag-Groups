@@ -60,8 +60,7 @@ public final class TagGroupConfig {
         "item_pressure_plate.json",
         "item_sign.json",
         "item_hanging_sign.json",
-        "item_boat.json",
-        "item_stone_bricks.json"
+        "item_boat.json"
     );
 
     private TagGroupConfig() {
