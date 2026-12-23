@@ -3,6 +3,11 @@ package com.jei_tag_groups.mixin.client;
 import com.jei_tag_groups.client.config.RecipeGroupManager;
 import mezz.jei.api.recipe.IRecipeManager;
 import mezz.jei.api.recipe.category.IRecipeCategory;
+import mezz.jei.common.util.ImmutableSize2i;
+import mezz.jei.gui.bookmarks.BookmarkList;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import mezz.jei.common.transfer.RecipeTransferService;
+import mezz.jei.gui.recipes.RecipesGui;
 import mezz.jei.gui.recipes.IRecipeLayoutWithButtons;
 import mezz.jei.gui.recipes.RecipeGuiLogic;
 import mezz.jei.gui.recipes.layouts.IRecipeLayoutList;
@@ -17,12 +22,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.List;
+import java.util.Set;
 
 @Mixin(value = RecipeGuiLogic.class, remap = false)
 public abstract class RecipeGuiLogicMixin {
     @Shadow
     @Final
     private IRecipeManager recipeManager;
+
+    @Shadow
+    @Final
+    private RecipeTransferService recipeTransferService;
 
     @Shadow
     private IRecipeCategory<?> cachedRecipeCategory;
@@ -47,21 +57,30 @@ public abstract class RecipeGuiLogicMixin {
     private void jeiTagGroups$invalidateRecipeLayouts(CallbackInfoReturnable<?> callback) {
         long revision = RecipeGroupManager.revision();
         if (jeiTagGroups$recipeGroupRevision != revision) {
-            int recipesPerPage = Math.max(1, state.getRecipesPerPage());
-            int previousPage = state.getRecipeIndex() / recipesPerPage;
             jeiTagGroups$recipeGroupRevision = revision;
             cachedRecipeLayoutsWithButtons = null;
             cachedRecipeCategory = null;
-            boolean pageAdjusted = RecipeGroupManager.adjustRecipePage(state);
-            if (!pageAdjusted) {
-                RecipeGroupManager.restoreRecipePage(state, previousPage);
-            }
+            jeiTagGroups$anchorPending = true;
+        }
+    }
+
+    @Unique
+    private boolean jeiTagGroups$anchorPending;
+
+    @Inject(method = "getVisibleRecipeLayoutsWithButtons", at = @At(value = "INVOKE",
+        target = "Lmezz/jei/gui/recipes/RecipeGuiScrollState;update(IIII)V", shift = At.Shift.AFTER))
+    private void jeiTagGroups$anchorRecipe(CallbackInfoReturnable<?> callback) {
+        if (jeiTagGroups$anchorPending) {
+            jeiTagGroups$anchorPending = false;
+            RecipeGroupManager.adjustRecipePage(state);
         }
     }
 
     @Inject(method = "getVisibleRecipeLayoutsWithButtons", at = @At("RETURN"))
     // 记录已完成创建的布局，供当前页面绘制边框并识别点击位置。
-    private void jeiTagGroups$registerRecipeLayouts(CallbackInfoReturnable<List<IRecipeLayoutWithButtons<?>>> callback) {
-        RecipeGroupManager.registerRecipeLayouts(callback.getReturnValue());
+    private void jeiTagGroups$registerRecipeLayouts(ImmutableSize2i availableSize, AbstractContainerMenu container,
+            BookmarkList bookmarks, RecipesGui gui, CallbackInfoReturnable<List<IRecipeLayoutWithButtons<?>>> callback) {
+        RecipeGroupManager.registerRecipeLayouts(callback.getReturnValue(), recipes -> IRecipeLayoutList.create(
+            Set.of(), container, recipes, state.getFocuses(), bookmarks, recipeManager, recipeTransferService, gui));
     }
 }
