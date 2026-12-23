@@ -2,6 +2,7 @@ package com.jei_tag_groups.mixin.client;
 
 import com.jei_tag_groups.client.IngredientGridLayoutRefresher;
 import com.jei_tag_groups.client.config.TagGroupManager;
+import com.jei_tag_groups.client.element.GroupedIngredientSource;
 import mezz.jei.gui.overlay.ingredients.IngredientGridWithNavigation;
 import mezz.jei.gui.overlay.ingredients.IngredientGridWithNavigationController;
 import mezz.jei.gui.overlay.ingredients.IIngredientGridSource;
@@ -37,6 +38,9 @@ public abstract class IngredientGridWithNavigationMixin {
     @Inject(method = "drawForeground", at = @At("HEAD"))
     // 配置或展开状态变化后，在下一帧重建网格并定位到新列表中的对应页面。
     private void jeiTagGroups$refreshLayout(Minecraft minecraft, GuiGraphics graphics, int mouseX, int mouseY, float partialTick, CallbackInfo callback) {
+        if (!(ingredientSource instanceof GroupedIngredientSource)) {
+            return;
+        }
         long revision = TagGroupManager.revision();
         if (revision != jeiTagGroups$lastRevision) {
             jeiTagGroups$lastRevision = revision;

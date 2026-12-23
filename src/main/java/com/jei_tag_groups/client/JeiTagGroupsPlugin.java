@@ -1,6 +1,7 @@
 package com.jei_tag_groups.client;
 
 import com.jei_tag_groups.client.config.RecipeGroupManager;
+import com.jei_tag_groups.client.config.TagGroupManager;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
 import mezz.jei.api.runtime.IJeiRuntime;
@@ -21,6 +22,7 @@ public final class JeiTagGroupsPlugin implements IModPlugin {
 
     @Override
     public void onRuntimeUnavailable() {
+        TagGroupManager.clearVisibleItems();
         RecipeGroupManager.setJeiRuntimeAvailable(false);
         RecipeGroupManager.setRecipeManager(null);
     }

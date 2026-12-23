@@ -2,7 +2,8 @@ package com.jei_tag_groups.mixin.client;
 
 import com.jei_tag_groups.client.config.RecipeGroupManager;
 import com.mojang.logging.LogUtils;
-import mezz.jei.gui.recipes.IRecipeGuiLogic;
+import mezz.jei.common.input.IInternalKeyMappings;
+import mezz.jei.gui.recipes.RecipeGuiLayouts;
 import mezz.jei.gui.recipes.RecipesGui;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,11 +19,23 @@ public abstract class RecipesGuiMixin {
     @Unique
     private static final Logger jeiTagGroups$logger = LogUtils.getLogger();
 
-    @Shadow
+    @Shadow(remap = false)
     @Final
-    private IRecipeGuiLogic logic;
+    private IInternalKeyMappings keyBindings;
 
-    @Shadow
+    @Shadow(remap = false)
+    @Final
+    private RecipeGuiLayouts layouts;
+
+    @Inject(method = "tick", at = @At("TAIL"))
+    // 跟随 JEI 自己的暂停键设置，浏览原料浮窗期间保持配方不变。
+    private void jeiTagGroups$rotateVisibleCards(CallbackInfo callback) {
+        if (!keyBindings.getPauseRecipeCycling().isDown()) {
+            RecipeGroupManager.tickCarousel(layouts, ((RecipesGui) (Object) this).getParentContainerMenu());
+        }
+    }
+
+    @Shadow(remap = false)
     private void updateLayout() {
     }
 
@@ -30,7 +43,7 @@ public abstract class RecipesGuiMixin {
     private long jeiTagGroups$recipeGroupRevision = -1L;
 
     @Inject(method = "render", at = @At("HEAD"))
-    // 配置、轮播或展开状态变化后重建 JEI 配方页，但保留当前页码。
+    // 配置或展开状态变化后重建 JEI 配方页，但保留当前页码。
     private void jeiTagGroups$refreshRecipePage(CallbackInfo callback) {
         long revision = RecipeGroupManager.revision();
         if (jeiTagGroups$recipeGroupRevision != revision) {

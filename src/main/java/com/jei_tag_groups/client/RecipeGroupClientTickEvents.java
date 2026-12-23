@@ -6,7 +6,6 @@ import com.jei_tag_groups.client.input.RecipeGroupKeyMappings;
 import mezz.jei.gui.recipes.RecipesGui;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.InputEvent;
-import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraft.client.Minecraft;
@@ -15,14 +14,6 @@ import org.lwjgl.glfw.GLFW;
 @Mod.EventBusSubscriber(modid = Jei_tag_groups.MODID, value = Dist.CLIENT)
 public final class RecipeGroupClientTickEvents {
     private RecipeGroupClientTickEvents() {
-    }
-
-    @SubscribeEvent
-    // 在客户端 tick 中驱动折叠配方轮播。
-    public static void onClientTick(TickEvent.ClientTickEvent event) {
-        if (event.phase == TickEvent.Phase.END) {
-            RecipeGroupManager.tickCarousel();
-        }
     }
 
     @SubscribeEvent

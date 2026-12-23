@@ -7,7 +7,6 @@ import mezz.jei.api.runtime.IIngredientManager;
 import mezz.jei.common.util.ImmutableRect2i;
 import mezz.jei.gui.overlay.ingredients.IngredientListSlot;
 import mezz.jei.gui.overlay.elements.IElement;
-import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -20,15 +19,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Stream;
 
 public final class TagGroupManager {
     private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
     private static volatile List<TagGroupConfig.TagGroupDefinition> definitions = List.of();
+    private static final Map<Item, List<Integer>> groupsByItem = new IdentityHashMap<>();
+    private static final List<Integer> dynamicGroups = new ArrayList<>();
     private static AutoItemGroupConfig.Settings autoItemSettings = AutoItemGroupConfig.Settings.disabled();
     private static final Set<TagGroupConfig.GroupKey> expandedGroups = new java.util.HashSet<>();
-    private static final Map<IElement<?>, List<ExpandedGroup>> expandedMemberGroups = new IdentityHashMap<>();
-    private static final Map<List<IElement<?>>, Integer> preferredIndexes = new IdentityHashMap<>();
+    private static final Map<Integer, ExpandedGroup> expandedMemberGroups = new java.util.HashMap<>();
+    private static Integer preferredIndex;
+    private static IIngredientManager cachedManager;
+    private static final Map<Integer, List<GroupEntry>> entriesByIndex = new java.util.HashMap<>();
+    private static boolean[] grouped = new boolean[0];
     private static final AtomicLong REVISION = new AtomicLong();
     private static List<IElement<?>> cachedSource;
     private static long cachedRevision = -1L;
@@ -41,12 +44,38 @@ public final class TagGroupManager {
     // 资源重载时替换配置并清空玩家当前的展开状态。
     public static synchronized void setDefinitions(List<TagGroupConfig.TagGroupDefinition> newDefinitions, AutoItemGroupConfig.Settings newAutoItemSettings) {
         definitions = List.copyOf(newDefinitions);
+        groupsByItem.clear();
+        dynamicGroups.clear();
+        for (int index = 0; index < definitions.size(); index++) {
+            TagGroupConfig.TagGroupDefinition definition = definitions.get(index);
+            if (definition.groupKey().type() != TagGroupConfig.TargetType.ITEM) {
+                dynamicGroups.add(index);
+                continue;
+            }
+            for (Item item : definition.items()) {
+                List<Integer> indexes = groupsByItem.computeIfAbsent(item, ignored -> new ArrayList<>());
+                // 同一组即使重复填写物品，也只加入一次。跨组的物品保留所有归属。
+                if (indexes.isEmpty() || indexes.get(indexes.size() - 1) != index) {
+                    indexes.add(index);
+                }
+            }
+        }
+        LOGGER.debug("Indexed JEI item groups: definitions={}, indexedItems={}, dynamicGroups={}",
+            definitions.size(), groupsByItem.size(), dynamicGroups.size());
         autoItemSettings = newAutoItemSettings;
         expandedGroups.clear();
+        clearVisibleItems();
+    }
+
+    // 退出世界时释放物品管理器、图标和搜索结果，保留已加载的配置。
+    public static synchronized void clearVisibleItems() {
         expandedMemberGroups.clear();
-        preferredIndexes.clear();
+        preferredIndex = null;
         pendingGroupKey = null;
         cachedSource = null;
+        cachedManager = null;
+        entriesByIndex.clear();
+        grouped = new boolean[0];
         cachedElements = List.of();
         cachedRevision = -1L;
         REVISION.incrementAndGet();
@@ -58,9 +87,8 @@ public final class TagGroupManager {
             expandedGroups.remove(groupKey);
         }
         pendingGroupKey = groupKey;
-        preferredIndexes.clear();
+        preferredIndex = null;
         expandedMemberGroups.clear();
-        cachedSource = null;
         cachedElements = List.of();
         cachedRevision = -1L;
         REVISION.incrementAndGet();
@@ -72,121 +100,155 @@ public final class TagGroupManager {
     }
 
     public static synchronized List<IElement<?>> aggregate(List<IElement<?>> source, IIngredientManager ingredientManager) {
-        // JEI 搜索结果可能被多处重复读取，因此按原列表身份和状态版本缓存聚合结果。
         long revision = REVISION.get();
-        if (source == cachedSource && cachedRevision == revision) {
+        if (source != cachedSource || ingredientManager != cachedManager) {
+            indexVisibleItems(source, ingredientManager);
+            cachedSource = source;
+            cachedManager = ingredientManager;
+        } else if (cachedRevision == revision) {
             return cachedElements;
         }
         expandedMemberGroups.clear();
-        if (definitions.isEmpty() && !autoItemSettings.enabled()) {
-            cachedSource = source;
-            cachedRevision = revision;
-            cachedElements = source;
-            return source;
-        }
+        preferredIndex = null;
+        cachedElements = entriesByIndex.isEmpty() ? source : buildVisibleList(source);
+        pendingGroupKey = null;
+        cachedRevision = revision;
+        return cachedElements;
+    }
 
+    // 展开和收起只调整显示顺序，不重复匹配标签、名称和自动分组，也不重新生成图标。
+    private static List<IElement<?>> buildVisibleList(List<IElement<?>> source) {
+        List<IElement<?>> result = new ArrayList<>(source.size());
+        for (int index = 0; index < source.size(); index++) {
+            if (!grouped[index]) {
+                result.add(source.get(index));
+                continue;
+            }
+            List<GroupEntry> entries = entriesByIndex.get(index);
+            if (entries == null) {
+                continue;
+            }
+            for (GroupEntry entry : entries) {
+                if (entry.group().groupKey().equals(pendingGroupKey)) {
+                    preferredIndex = result.size();
+                }
+                result.add(entry.icon());
+            }
+            for (GroupEntry entry : entries) {
+                if (expandedGroups.contains(entry.group().groupKey())) {
+                    for (IElement<?> member : entry.members()) {
+                        expandedMemberGroups.put(result.size(), entry.group());
+                        result.add(member);
+                    }
+                }
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    // 只缓存当前搜索结果的成员和图标，搜索变化或资源重载时整体替换。
+    private static void indexVisibleItems(List<IElement<?>> source, IIngredientManager ingredientManager) {
+        entriesByIndex.clear();
+        grouped = new boolean[0];
+        if (definitions.isEmpty() && !autoItemSettings.enabled()) {
+            return;
+        }
+        List<List<SourceItem>> membersByGroup = new ArrayList<>(definitions.size());
+        for (int index = 0; index < definitions.size(); index++) {
+            membersByGroup.add(new ArrayList<>());
+        }
         List<SourceItem> sourceItems = new ArrayList<>();
         for (int index = 0; index < source.size(); index++) {
             IElement<?> element = source.get(index);
             Optional<ItemStack> itemStack = element.getTypedIngredient().getIngredient(VanillaTypes.ITEM_STACK);
-            if (itemStack.isPresent() && !itemStack.get().isEmpty()) {
-                sourceItems.add(new SourceItem(index, element, itemStack.get()));
+            if (itemStack.isEmpty() || itemStack.get().isEmpty()) {
+                continue;
+            }
+            ItemStack stack = itemStack.get();
+            List<Integer> indexes = groupsByItem.get(stack.getItem());
+            if (indexes == null && dynamicGroups.isEmpty() && !autoItemSettings.enabled()) {
+                continue;
+            }
+            SourceItem member = new SourceItem(index, element, stack);
+            if (autoItemSettings.enabled()) {
+                sourceItems.add(member);
+            }
+            if (indexes != null) {
+                for (int groupIndex : indexes) {
+                    membersByGroup.get(groupIndex).add(member);
+                }
+            }
+            String name = null;
+            for (int groupIndex : dynamicGroups) {
+                TagGroupConfig.TagGroupDefinition definition = definitions.get(groupIndex);
+                if (definition.itemNameContains() != null && name == null) {
+                    name = stack.getHoverName().getString();
+                }
+                if (matchesDynamicItem(definition, stack, name)) {
+                    membersByGroup.get(groupIndex).add(member);
+                }
             }
         }
 
+        // 按配置顺序插入分组，组内始终使用当前搜索结果中的顺序和具体变体。
         List<MatchingGroup> matchingGroups = new ArrayList<>();
-        for (TagGroupConfig.TagGroupDefinition definition : definitions) {
-            List<SourceItem> members = sourceItems.stream()
-                .filter(sourceItem -> matchesItem(definition, sourceItem.stack()))
-                .toList();
+        for (int index = 0; index < definitions.size(); index++) {
+            TagGroupConfig.TagGroupDefinition definition = definitions.get(index);
+            List<SourceItem> members = membersByGroup.get(index);
             if (members.size() > 1) {
-                matchingGroups.add(new MatchingGroup(definition, members, expandedGroups.contains(definition.groupKey())));
+                matchingGroups.add(new MatchingGroup(definition, members));
             }
         }
         addAutomaticItemGroups(sourceItems, matchingGroups);
         if (matchingGroups.isEmpty()) {
-            pendingGroupKey = null;
-            cachedSource = source;
-            cachedRevision = revision;
-            cachedElements = source;
-            return source;
+            return;
         }
-
-        // 记录当前展开组对应的原始成员，供 JEI 网格绘制连续的组级边框。
+        grouped = new boolean[source.size()];
         for (MatchingGroup group : matchingGroups) {
-            if (group.expanded()) {
-                ExpandedGroup expandedGroup = new ExpandedGroup(group.definition().groupKey(), group.definition().borderColor());
-                for (SourceItem member : group.members()) {
-                    expandedMemberGroups.computeIfAbsent(member.element(), ignored -> new ArrayList<>()).add(expandedGroup);
-                }
-            }
-        }
-
-        Map<Integer, List<MatchingGroup>> groupsByFirstIndex = new java.util.HashMap<>();
-        Map<TagGroupConfig.GroupKey, IElement<?>> groupElements = new java.util.HashMap<>();
-        Map<IElement<?>, List<MatchingGroup>> groupsByMember = new IdentityHashMap<>();
-        for (MatchingGroup group : matchingGroups) {
-            groupsByFirstIndex.computeIfAbsent(group.members().get(0).index(), ignored -> new ArrayList<>()).add(group);
+            ExpandedGroup key = new ExpandedGroup(group.definition().groupKey(), group.definition().borderColor());
+            List<IElement<?>> elements = new ArrayList<>(group.members().size());
             for (SourceItem member : group.members()) {
-                groupsByMember.computeIfAbsent(member.element(), ignored -> new ArrayList<>()).add(group);
+                grouped[member.index()] = true;
+                elements.add(member.element());
             }
+            GroupEntry entry = new GroupEntry(key, createElement(group, ingredientManager), List.copyOf(elements));
+            entriesByIndex.computeIfAbsent(group.members().get(0).index(), ignored -> new ArrayList<>()).add(entry);
         }
-
-        // 按首个成员位置插入入口，展开成员仍使用 JEI 原始顺序。
-        List<IElement<?>> result = new ArrayList<>(source.size());
-        for (int index = 0; index < source.size(); index++) {
-            for (MatchingGroup group : groupsByFirstIndex.getOrDefault(index, List.of())) {
-                IElement<?> groupElement = createElement(group, ingredientManager);
-                groupElements.put(group.definition().groupKey(), groupElement);
-                result.add(groupElement);
-            }
-            IElement<?> element = source.get(index);
-            for (MatchingGroup group : groupsByFirstIndex.getOrDefault(index, List.of())) {
-                if (group.expanded()) {
-                    result.addAll(group.members().stream().map(SourceItem::element).toList());
-                }
-            }
-            if (!groupsByMember.containsKey(element)) {
-                result.add(element);
-            }
-        }
-
-        List<IElement<?>> resultElements = List.copyOf(result);
-        if (pendingGroupKey != null) {
-            IElement<?> groupElement = groupElements.get(pendingGroupKey);
-            if (groupElement != null) {
-                preferredIndexes.put(resultElements, result.indexOf(groupElement));
-            }
-            pendingGroupKey = null;
-        }
-
-        cachedSource = source;
-        cachedRevision = revision;
-        cachedElements = resultElements;
-        return cachedElements;
+        LOGGER.debug("Indexed visible JEI groups: entries={}, groups={}", source.size(), matchingGroups.size());
     }
 
     // 返回本次展开或折叠后目标物品组入口在新列表中的位置。
     public static synchronized Integer preferredItemIndex(List<IElement<?>> elements) {
-        return preferredIndexes.get(elements);
+        return elements == cachedElements ? preferredIndex : null;
     }
 
-    public static synchronized void drawExpandedGroupBorders(GuiGraphics graphics, Stream<IngredientListSlot> slots) {
-        if (expandedMemberGroups.isEmpty()) {
-            return;
+    // 仅在 JEI 更新网格内容或滚动位置时计算轮廓。同一物品出现在多个组时按显示下标区分。
+    public static synchronized List<Border> buildBorders(int index, List<IElement<?>> elements, List<IngredientListSlot> slots) {
+        if (expandedMemberGroups.isEmpty() || elements != cachedElements) {
+            return List.of();
         }
-
         Map<ExpandedGroup, List<IngredientListSlot>> slotsByGroup = new java.util.LinkedHashMap<>();
-        slots.forEach(slot -> {
-            IElement<?> element = slot.getElement();
-            List<ExpandedGroup> groups = expandedMemberGroups.get(element);
-            if (groups != null) {
-                for (ExpandedGroup group : groups) {
-                    slotsByGroup.computeIfAbsent(group, ignored -> new ArrayList<>()).add(slot);
-                }
+        for (IngredientListSlot slot : slots) {
+            if (slot.isBlocked()) {
+                continue;
             }
-        });
-
+            IElement<?> element = slot.getElement();
+            if (element == null) {
+                continue;
+            }
+            // JEI 可以跳过不可见条目和被其他界面遮挡的槽位。
+            while (index < elements.size() && elements.get(index) != element) {
+                index++;
+            }
+            if (index == elements.size()) {
+                break;
+            }
+            ExpandedGroup group = expandedMemberGroups.get(index++);
+            if (group != null) {
+                slotsByGroup.computeIfAbsent(group, ignored -> new ArrayList<>()).add(slot);
+            }
+        }
+        List<Border> borders = new ArrayList<>();
         // 只绘制展开成员集合的外轮廓，相邻成员之间不重复绘制内部线条。
         for (Map.Entry<ExpandedGroup, List<IngredientListSlot>> entry : slotsByGroup.entrySet()) {
             Set<SlotPosition> positions = new java.util.HashSet<>();
@@ -200,23 +262,25 @@ public final class TagGroupManager {
                 int y = slotArea.getY();
                 int width = slotArea.getWidth();
                 int height = slotArea.getHeight();
-                int stepX = slotArea.getWidth();
-                int stepY = slotArea.getHeight();
                 int color = entry.getKey().borderColor();
-                if (!positions.contains(new SlotPosition(slotArea.getX() - stepX, slotArea.getY()))) {
-                    graphics.fill(x, y, x + 1, y + height, color);
+                if (!positions.contains(new SlotPosition(slotArea.getX() - width, slotArea.getY()))) {
+                    borders.add(new Border(x, y, x + 1, y + height, color));
                 }
-                if (!positions.contains(new SlotPosition(slotArea.getX() + stepX, slotArea.getY()))) {
-                    graphics.fill(x + width - 1, y, x + width, y + height, color);
+                if (!positions.contains(new SlotPosition(slotArea.getX() + width, slotArea.getY()))) {
+                    borders.add(new Border(x + width - 1, y, x + width, y + height, color));
                 }
-                if (!positions.contains(new SlotPosition(slotArea.getX(), slotArea.getY() - stepY))) {
-                    graphics.fill(x, y, x + width, y + 1, color);
+                if (!positions.contains(new SlotPosition(slotArea.getX(), slotArea.getY() - height))) {
+                    borders.add(new Border(x, y, x + width, y + 1, color));
                 }
-                if (!positions.contains(new SlotPosition(slotArea.getX(), slotArea.getY() + stepY))) {
-                    graphics.fill(x, y + height - 1, x + width, y + height, color);
+                if (!positions.contains(new SlotPosition(slotArea.getX(), slotArea.getY() + height))) {
+                    borders.add(new Border(x, y + height - 1, x + width, y + height, color));
                 }
             }
         }
+        return List.copyOf(borders);
+    }
+
+    public record Border(int left, int top, int right, int bottom, int color) {
     }
 
     private static void addAutomaticItemGroups(List<SourceItem> sourceItems, List<MatchingGroup> matchingGroups) {
@@ -238,7 +302,7 @@ public final class TagGroupManager {
             TagGroupConfig.TagGroupDefinition definition = new TagGroupConfig.TagGroupDefinition(key, null,
                 List.of(first.stack().getItem()), null, null, ForgeRegistries.ITEMS.getKey(first.stack().getItem()),
                 0xFF55AAFF, "jei_tag_groups.group.auto_item.name", List.of());
-            matchingGroups.add(new MatchingGroup(definition, entry.getValue(), expandedGroups.contains(key)));
+            matchingGroups.add(new MatchingGroup(definition, entry.getValue()));
         }
         LOGGER.debug("Automatic item ID grouping: visibleEntries={}, unassignedEntries={}, groups={}", sourceItems.size(), available.size(), automaticGroups.size());
     }
@@ -260,24 +324,27 @@ public final class TagGroupManager {
         return new TagGroupElement(typedIcon, group.definition(), memberIngredients, ingredientManager);
     }
 
-    // 按标签、物品 ID 或当前语言下的物品显示名称匹配成员。
-    private static boolean matchesItem(TagGroupConfig.TagGroupDefinition definition, ItemStack stack) {
+    // 仅对无法预先按物品建立索引的条件执行动态匹配。
+    private static boolean matchesDynamicItem(TagGroupConfig.TagGroupDefinition definition, ItemStack stack, String name) {
         if (definition.tagKey() != null) {
             return stack.is(definition.tagKey());
         }
         if (definition.itemNameContains() != null) {
-            return stack.getHoverName().getString().contains(definition.itemNameContains());
+            return name.contains(definition.itemNameContains());
         }
         if (definition.itemClass() != null) {
             return definition.itemClass().isInstance(stack.getItem());
         }
-        return definition.items().contains(stack.getItem());
+        return false;
     }
 
     private record SourceItem(int index, IElement<?> element, ItemStack stack) {
     }
 
-    private record MatchingGroup(TagGroupConfig.TagGroupDefinition definition, List<SourceItem> members, boolean expanded) {
+    private record MatchingGroup(TagGroupConfig.TagGroupDefinition definition, List<SourceItem> members) {
+    }
+
+    private record GroupEntry(ExpandedGroup group, IElement<?> icon, List<IElement<?>> members) {
     }
 
     private record ExpandedGroup(TagGroupConfig.GroupKey groupKey, int borderColor) {
