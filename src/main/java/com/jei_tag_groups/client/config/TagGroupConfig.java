@@ -61,8 +61,7 @@ public final class TagGroupConfig {
         "item_pressure_plate.json",
         "item_sign.json",
         "item_hanging_sign.json",
-        "item_boat.json",
-        "item_stone_bricks.json"
+        "item_boat.json"
     );
 
     private TagGroupConfig() {
@@ -300,6 +299,11 @@ public final class TagGroupConfig {
                 if ("item".equals(type)) {
                     definitions.add(parseGroup(rootObject));
                 } else if ("recipe".equals(type)) {
+                    // 仅识别旧版原样附带的独立规则，不改写磁盘文件或用户自定义规则。
+                    if (isLegacyAnvilDefault(path, rootObject)) {
+                        rootObject.addProperty("recipe_category", "minecraft:anvil");
+                        LOGGER.debug("Applied anvil category to the legacy bundled rule: {}", path);
+                    }
                     recipeDefinitions.add(parseRecipeGroup(rootObject));
                 } else {
                     throw new JsonParseException("Unknown configuration type: " + type);
@@ -394,6 +398,15 @@ public final class TagGroupConfig {
         return new TagGroupDefinition(new GroupKey(TargetType.ITEM, groupValue), null, items, null, null, iconId, borderColor, displayNameKey, tooltipKeys);
     }
 
+    private static boolean isLegacyAnvilDefault(Path path, JsonObject group) {
+        return "recipe_enchanted_book.json".equals(path.getFileName().toString())
+            && group.size() == 4
+            && "recipe".equals(getOptionalString(group, "type"))
+            && "折叠附魔书铁砧配方".equals(getOptionalString(group, "description"))
+            && "minecraft:enchanted_book".equals(getOptionalString(group, "input_item"))
+            && "#AA55FF".equals(getOptionalString(group, "border_color"));
+    }
+
     // 解析一个按配方 ID、产出物品或输入物品匹配的配方折叠组。
     private static RecipeGroupDefinition parseRecipeGroup(JsonElement groupElement) {
         if (!groupElement.isJsonObject()) {
@@ -401,6 +414,8 @@ public final class TagGroupConfig {
         }
 
         JsonObject group = groupElement.getAsJsonObject();
+        String categoryValue = getOptionalString(group, "recipe_category");
+        Identifier categoryId = "*".equals(categoryValue) ? null : parseOptionalResourceLocation(categoryValue, "recipe_category");
         String recipeValue = getOptionalString(group, "recipe_id");
         String recipeContainsValue = getOptionalString(group, "recipe_id_contains");
         String outputValue = getOptionalString(group, "output_item");
@@ -421,7 +436,7 @@ public final class TagGroupConfig {
         }
 
         int borderColor = 0xFF000000 | Integer.parseInt(borderValue.substring(1), 16);
-        return new RecipeGroupDefinition(recipeId, recipeContainsValue, outputItemId, inputItemId, borderColor);
+        return new RecipeGroupDefinition(categoryId, recipeId, recipeContainsValue, outputItemId, inputItemId, borderColor);
     }
 
     private static String getRequiredString(JsonObject object, String property) {
@@ -557,7 +572,7 @@ public final class TagGroupConfig {
     public record Configuration(List<TagGroupDefinition> tagGroups, List<RecipeGroupDefinition> recipeGroups, AutoItemGroupConfig.Settings autoItemGroups) {
     }
 
-    // 保存配方折叠组的精确 ID、ID 包含文本、物品条件和边框颜色。
-    public record RecipeGroupDefinition(Identifier recipeId, String recipeIdContains, Identifier outputItemId, Identifier inputItemId, int borderColor) {
+    // 保存 JEI 分类、配方 ID、物品条件和边框颜色，分类为空时适用于所有分类。
+    public record RecipeGroupDefinition(Identifier categoryId, Identifier recipeId, String recipeIdContains, Identifier outputItemId, Identifier inputItemId, int borderColor) {
     }
 }

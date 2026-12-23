@@ -42,10 +42,10 @@ public abstract class RecipeGuiLayoutsMixin {
         RecipeGroupManager.drawRecipeGroupBorders(graphics);
     }
 
-    @Inject(method = "beginInput", at = @At("HEAD"), cancellable = true)
-    // 左键按在折叠配方卡片上时接管本次点击，松开时仍在卡片和可视区域内才展开或折叠，避免 JEI 同时处理同一次点击。
+    @Inject(method = "beginInput", at = @At("RETURN"), cancellable = true)
+    // 优先保留 JEI 配方转移和第三方按钮，只响应未被处理的卡片空白处左键。
     private void jeiTagGroups$beginRecipeGroupToggle(Screen screen, UserInput input, IInternalKeyMappings keyBindings, CallbackInfoReturnable<Optional<IInputInteraction>> callback) {
-        if (!input.isMouseInput() || !input.is(keyBindings.getLeftClick())) {
+        if (callback.getReturnValue().isPresent() || !input.isMouseInput() || !input.is(keyBindings.getLeftClick())) {
             return;
         }
         double mouseX = input.getMouseX();
@@ -54,11 +54,11 @@ public abstract class RecipeGuiLayoutsMixin {
             return;
         }
         IRecipeLayoutDrawable<?> layout = RecipeGroupManager.findCollapsibleLayoutAt(mouseX, mouseY);
-        if (layout == null) {
+        if (layout == null || layout.getSlotUnderMouse(mouseX, mouseY).isPresent()) {
             return;
         }
         InputAction action = InputAction.run(() -> RecipeGroupManager.toggleRecipeGroup(layout))
-            .within(layout::isMouseOver);
+            .within((x, y) -> layout.isMouseOver(x, y) && layout.getSlotUnderMouse(x, y).isEmpty());
         callback.setReturnValue(Optional.of(new ReleaseInsideBounds(action, this::isInsideViewport)));
     }
 }

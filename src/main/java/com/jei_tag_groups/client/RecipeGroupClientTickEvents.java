@@ -9,7 +9,6 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.minecraft.client.Minecraft;
 import org.lwjgl.glfw.GLFW;
@@ -17,12 +16,6 @@ import org.lwjgl.glfw.GLFW;
 @EventBusSubscriber(modid = Jei_tag_groups.MODID, value = Dist.CLIENT)
 public final class RecipeGroupClientTickEvents {
     private RecipeGroupClientTickEvents() {
-    }
-
-    @SubscribeEvent
-    // 在客户端 tick 中驱动折叠配方轮播。
-    public static void onClientTick(ClientTickEvent.Post event) {
-        RecipeGroupManager.tickCarousel();
     }
 
     @SubscribeEvent

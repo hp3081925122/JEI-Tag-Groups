@@ -1,6 +1,7 @@
 {
   "description": "折叠附魔书铁砧配方",
   "type": "recipe",
+  "recipe_category": "minecraft:anvil",
   "input_item": "minecraft:enchanted_book",
   "border_color": "#AA55FF"
 }

@@ -6,7 +6,7 @@
   "refmap": "jei_tag_groups.refmap.json",
   "mixins": [],
   "client": [
-    "client.IngredientFilterMixin",
+    "client.OverlayHelperMixin",
     "client.IngredientGridMixin",
     "client.IngredientGridWithNavigationMixin",
     "client.IngredientLookupStateMixin",
