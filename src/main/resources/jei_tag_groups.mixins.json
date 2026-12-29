@@ -3,7 +3,6 @@
   "minVersion": "0.8",
   "package": "com.jei_tag_groups.mixin",
   "compatibilityLevel": "JAVA_21",
-  "refmap": "jei_tag_groups.refmap.json",
   "mixins": [],
   "client": [
     "client.OverlayHelperMixin",
