@@ -309,11 +309,17 @@ public final class TagGroupManager {
 
     private static TagGroupElement createElement(MatchingGroup group, IIngredientManager ingredientManager) {
         Item iconItem = ForgeRegistries.ITEMS.getValue(group.definition().iconId());
-        ItemStack iconStack = iconItem == null
-            ? ItemStack.EMPTY
-            : iconItem.getDefaultInstance();
+        ItemStack iconStack = findMemberIconStack(group, iconItem);
+        if (!iconStack.isEmpty()) {
+            LOGGER.debug("Using visible member stack as group icon: group={}, iconId={}, hasTag={}",
+                group.definition().groupKey(), group.definition().iconId(), iconStack.hasTag());
+        } else {
+            iconStack = iconItem == null
+                ? ItemStack.EMPTY
+                : iconItem.getDefaultInstance();
+        }
         if (iconStack.isEmpty() || iconStack.is(Items.AIR)) {
-            iconStack = group.members().get(0).stack().copy();
+            iconStack = copySingleStack(group.members().get(0).stack());
             LOGGER.warn("Configured icon {} is invalid for group {}; using the first visible member", group.definition().iconId(), group.definition().groupKey());
         }
 
@@ -322,6 +328,26 @@ public final class TagGroupManager {
             .<ITypedIngredient<?>>map(member -> member.element().getTypedIngredient())
             .toList();
         return new TagGroupElement(typedIcon, group.definition(), memberIngredients, ingredientManager);
+    }
+
+    // 优先使用组内同 ID 的首个可见成员作为封面，保留其 NBT，避免依赖 NBT 材质的变体物品显示为紫黑块。
+    private static ItemStack findMemberIconStack(MatchingGroup group, Item iconItem) {
+        if (iconItem == null || iconItem == Items.AIR) {
+            return ItemStack.EMPTY;
+        }
+        for (SourceItem member : group.members()) {
+            ItemStack stack = member.stack();
+            if (!stack.isEmpty() && stack.is(iconItem)) {
+                return copySingleStack(stack);
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static ItemStack copySingleStack(ItemStack stack) {
+        ItemStack copy = stack.copy();
+        copy.setCount(1);
+        return copy;
     }
 
     // 仅对无法预先按物品建立索引的条件执行动态匹配。
